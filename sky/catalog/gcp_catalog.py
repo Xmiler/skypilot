@@ -359,7 +359,9 @@ def get_instance_type_for_accelerator(
      fuzzy_candidate_list) = common.get_instance_type_for_accelerator_impl(
          _df, acc_name, acc_count, cpus, memory, use_spot, region, zone,
          max_hourly_cost)
-    if instance_list is None:
+    # An empty list means no row passed the filters, including
+    # max_hourly_cost; do not fall through to picking a host VM.
+    if not instance_list:
         return None, fuzzy_candidate_list
 
     if acc_name in _ACC_INSTANCE_TYPE_DICTS:

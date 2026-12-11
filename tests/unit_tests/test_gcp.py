@@ -2,6 +2,7 @@ import pathlib
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
+import pandas as pd
 import pytest
 
 from sky import logs
@@ -40,6 +41,49 @@ def test_gcp_rtxpro6000_instance_type_mapping():
         assert gcp_catalog._INSTANCE_TYPE_TO_ACC[instance_type] == {
             'RTXPRO6000': count,
         }
+
+
+def _t4_catalog_df():
+    # GCP lists the accelerator and its host VM as separate rows.
+    return pd.DataFrame([
+        {
+            'InstanceType': None,
+            'AcceleratorName': 'T4',
+            'AcceleratorCount': 1.0,
+            'vCPUs': None,
+            'MemoryGiB': None,
+            'Price': 0.35,
+            'SpotPrice': 0.14,
+            'Region': 'us-central1',
+            'AvailabilityZone': 'us-central1-a',
+        },
+        {
+            'InstanceType': 'n1-highmem-4',
+            'AcceleratorName': None,
+            'AcceleratorCount': None,
+            'vCPUs': 4.0,
+            'MemoryGiB': 26.0,
+            'Price': 0.24,
+            'SpotPrice': 0.05,
+            'Region': 'us-central1',
+            'AvailabilityZone': 'us-central1-a',
+        },
+    ])
+
+
+@pytest.mark.parametrize('use_spot', [False, True])
+@pytest.mark.parametrize('max_hourly_cost, expected', [
+    (None, ['n1-highmem-4']),
+    (10.0, ['n1-highmem-4']),
+    (0.01, None),
+])
+def test_gcp_instance_type_for_accelerator_max_hourly_cost(
+        monkeypatch, use_spot, max_hourly_cost, expected):
+    monkeypatch.setattr(gcp_catalog, '_df', _t4_catalog_df())
+    instance_list, fuzzy = gcp_catalog.get_instance_type_for_accelerator(
+        'T4', 1, use_spot=use_spot, max_hourly_cost=max_hourly_cost)
+    assert instance_list == expected
+    assert fuzzy == []
 
 
 @pytest.mark.parametrize(
