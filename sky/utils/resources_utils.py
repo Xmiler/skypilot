@@ -578,6 +578,15 @@ def make_launchables_for_valid_region_zones(
             # On-demand instances.
             # Batch the requests at the granularity of a single region.
             launchables.append(launchable_resources.copy(region=region.name))
+    if launchable_resources.max_hourly_cost is not None:
+        # Catalog filtering only preserves instance types, not the regions and
+        # zones where their prices satisfy the cap. Recheck each concrete
+        # candidate, including any separately billed accelerators, so failover
+        # cannot select a more expensive offering of the same instance type.
+        launchables = [
+            resources for resources in launchables
+            if resources.get_cost(3600) <= launchable_resources.max_hourly_cost
+        ]
     return launchables
 
 

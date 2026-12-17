@@ -1755,3 +1755,103 @@ def test_kubernetes_end_to_end_make_deploy_variables(mock_check_deps,
     # Clean up
     del os.environ[skypilot_config.ENV_VAR_SKYPILOT_CONFIG]
     importlib.reload(skypilot_config)
+
+
+@pytest.mark.parametrize('use_spot', [False, True])
+@pytest.mark.parametrize('max_hourly_cost, expected_zones', [
+    (None, ['a', 'b', 'c', 'd']),
+    (0.212, ['a', 'c', 'd']),
+    (0.12, ['a', 'd']),
+    (0.09, []),
+])
+def test_launchables_respect_price_cap_in_each_zone(use_spot, max_hourly_cost,
+                                                    expected_zones):
+    """A cheap zone must not admit expensive zones of the same instance type."""
+    prices = {'a': 0.12, 'b': 0.7937, 'c': 0.212, 'd': 0.10}
+    mock_cloud = mock.Mock()
+    mock_cloud.get_accelerators_from_instance_type.return_value = None
+    mock_cloud.optimize_by_zone.return_value = True
+    mock_cloud.instance_type_to_hourly_cost.side_effect = (
+        lambda instance_type, spot, region, zone: prices[zone])
+    requested = Resources(cloud=mock_cloud,
+                          instance_type='g6.xlarge',
+                          use_spot=use_spot,
+                          max_hourly_cost=max_hourly_cost)
+    regions = [
+        clouds.Region('region-1').set_zones(
+            [clouds.Zone('a'), clouds.Zone('b')]),
+        clouds.Region('region-2').set_zones(
+            [clouds.Zone('c'), clouds.Zone('d')]),
+    ]
+    with mock.patch.object(Resources,
+                           'get_valid_regions_for_launchable',
+                           return_value=regions):
+        candidates = resources_utils.make_launchables_for_valid_region_zones(
+            requested)
+    assert [candidate.zone for candidate in candidates] == expected_zones
+    assert all(candidate.use_spot == use_spot for candidate in candidates)
+    assert all(candidate.max_hourly_cost == max_hourly_cost
+               for candidate in candidates)
+    if max_hourly_cost is None:
+        mock_cloud.instance_type_to_hourly_cost.assert_not_called()
+    else:
+        assert mock_cloud.instance_type_to_hourly_cost.call_args_list == [
+            mock.call('g6.xlarge', use_spot, 'region-1', 'a'),
+            mock.call('g6.xlarge', use_spot, 'region-1', 'b'),
+            mock.call('g6.xlarge', use_spot, 'region-2', 'c'),
+            mock.call('g6.xlarge', use_spot, 'region-2', 'd'),
+        ]
+
+
+@pytest.mark.parametrize('max_hourly_cost, expected_regions', [
+    (None, ['cheap', 'expensive']),
+    (0.212, ['cheap']),
+    (0.10, []),
+])
+def test_launchables_respect_price_cap_in_each_region(max_hourly_cost,
+                                                      expected_regions):
+    """On-demand region batches must also respect the hourly limit."""
+    prices = {'cheap': 0.212, 'expensive': 0.7937}
+    mock_cloud = mock.Mock()
+    mock_cloud.get_accelerators_from_instance_type.return_value = None
+    mock_cloud.optimize_by_zone.return_value = False
+    mock_cloud.instance_type_to_hourly_cost.side_effect = (
+        lambda instance_type, spot, region, zone: prices[region])
+    requested = Resources(cloud=mock_cloud,
+                          instance_type='g6.xlarge',
+                          max_hourly_cost=max_hourly_cost)
+    regions = [
+        clouds.Region(name).set_zones([clouds.Zone(f'{name}-a')])
+        for name in prices
+    ]
+    with mock.patch.object(Resources,
+                           'get_valid_regions_for_launchable',
+                           return_value=regions):
+        candidates = resources_utils.make_launchables_for_valid_region_zones(
+            requested)
+    assert [candidate.region for candidate in candidates] == expected_regions
+    assert all(candidate.zone is None for candidate in candidates)
+    if max_hourly_cost is None:
+        mock_cloud.instance_type_to_hourly_cost.assert_not_called()
+
+
+def test_launchables_price_cap_includes_attached_accelerators():
+    """The limit applies to the combined VM and separately billed GPU price."""
+    mock_cloud = mock.Mock()
+    mock_cloud.instance_type_to_hourly_cost.return_value = 0.15
+    mock_cloud.accelerators_to_hourly_cost.return_value = 0.10
+    requested = Resources(cloud=mock_cloud,
+                          instance_type='gpu-host',
+                          accelerators={'T4': 1},
+                          use_spot=True,
+                          max_hourly_cost=0.212)
+    regions = [clouds.Region('region').set_zones([clouds.Zone('zone')])]
+    with mock.patch.object(Resources,
+                           'get_valid_regions_for_launchable',
+                           return_value=regions):
+        assert resources_utils.make_launchables_for_valid_region_zones(
+            requested) == []
+    mock_cloud.accelerators_to_hourly_cost.assert_called_once_with({'T4': 1},
+                                                                   True,
+                                                                   'region',
+                                                                   'zone')
